@@ -4,8 +4,14 @@
 
 The skills `grill-me` and `grilling` in `plugins/dalvi-kit/skills/` are
 derived from [mattpocock/skills](https://github.com/mattpocock/skills).
-The only change: `grill-me` adds a note that, in Claude Code, the `grilling`
-skill is listed under this plugin's namespace as `dalvi-kit:grilling`.
+Changes:
+
+- `grill-me` adds a note that, in Claude Code, the `grilling` skill is listed
+  under this plugin's namespace as `dalvi-kit:grilling`;
+- `grilling` asks each round through the harness's tool for structured
+  questions when there is one (in Claude Code, AskUserQuestion), with the
+  recommended answer as the first option, and keeps the original text format
+  otherwise.
 
 They are distributed under the original license:
 
