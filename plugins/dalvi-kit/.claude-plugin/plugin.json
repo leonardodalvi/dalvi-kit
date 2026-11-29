@@ -23,6 +23,9 @@
     "document-metadata",
     "office-files",
     "security-audit",
-    "vulnerability-research"
+    "vulnerability-research",
+    "books",
+    "knowledge-base",
+    "note-taking"
   ]
 }

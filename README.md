@@ -61,6 +61,7 @@ os arquivos e não se atualiza sozinha: rode `npx skills@latest update`.
 | `session-closeout` | O agente aciona só quando você pede, com essas palavras, para encerrar a sessão ("encerra a sessão", "wrap up") | Registra os procedimentos e as soluções achadas depois de um erro, anexa uma entrada ao log do dia, reescreve o estado e commita só os arquivos que a sessão tocou, sem levar junto o trabalho de outras sessões |
 | `meeting-minutes` | O agente aciona sozinho quando há transcrição ou gravação de reunião para virar ata (`.vtt`, export do Teams, texto de gravador) | Transforma a transcrição em diálogo legível e escreve a ata com as decisões (e quem decidiu) e as ações (responsável, prazo, critério de aceite). Grava a ata no lugar que a regra de privacidade do projeto define e encaminha cada decisão e cada ação ao destino do projeto, pedindo confirmação antes de criar item ou mandar mensagem num sistema externo |
 | `scrub-before-send` | O agente aciona sozinho quando um `.docx`, `.pptx`, `.xlsx` ou `.pdf` vai sair (para cliente, publicação, e-mail), sobretudo quando foi feito a partir do arquivo de outro cliente | Inspeciona o arquivo sem alterá-lo e relata o que ele carrega fora da tela: metadados e autor, modelo vinculado, comentários, revisões, slides ocultos, anotações, texto alternativo, cabeçalhos, campos com caminho local e os termos proibidos, inclusive quando estão partidos em trechos. Depois do seu aval, limpa uma cópia, varre de novo, confere a integridade e entrega o caminho |
+| `ingest-book` | O agente aciona sozinho quando você entrega um livro (PDF, EPUB, DOCX, HTML, Markdown; MOBI/AZW3 sem DRM) e pede para registrá-lo nas notas ou na base de conhecimento | Confere se o livro já está registrado (ISBN ou título e autor, qualquer edição) e para se estiver. Extrai o texto por capítulo, fora do projeto. Leitores em paralelo, guiados por um brief comum, tiram conceitos, frameworks, procedimentos e heurísticas com capítulo e página. Monta um plano (criar, enriquecer, linkar, propor, descartar) e só escreve depois do seu aval: uma nota-hub do livro e notas atômicas de conceito, com os links conferidos por script |
 | `security-audit` | O agente aciona sozinho em pergunta de segurança sobre o código, revisão focada, busca de vulnerabilidades, auditoria de segurança ou pen test do código. No Claude Code, a revisão só do diff da branch continua com o `/security-review` embutido | Em pergunta ou revisão focada, orienta sem gravar arquivo. Na auditoria completa, roda seis fases com subagentes isolados: reconhecimento, caça guiada por um registro de cobertura, validação de cada candidato por outro agente, `findings.json` conferido pelos validadores, nova verificação e relatório. Só confirma uma falha com o rastro no código e um resultado observado |
 
 O `playwright-cli` precisa do programa instalado: `npm install -g @playwright/cli@latest`,
@@ -111,6 +112,21 @@ confiar num resultado zero, o script planta cada termo e confere que o acha. O
 novo. Na planilha, abas ocultas, nomes definidos, vínculos externos e caches de
 tabela dinâmica são relatados, mas não removidos, porque as fórmulas dependem
 deles.
+
+O `ingest-book` também traz só o método. Onde ficam a nota-hub, as notas de
+conceito e o registro de livros, o frontmatter, o idioma das notas, os caminhos
+privados que nunca recebem link, o registro de procedimentos e o formato do
+commit ficam no `CLAUDE.md` ou no `AGENTS.md` do projeto. Sem regra de destino,
+ela pergunta antes de escrever. O conteúdo vem só do arquivo, nunca do que o
+modelo lembra do livro, e o texto extraído fica numa pasta temporária, apagada
+no fim. As notas destilam, não recontam: juntas, ficam em até um terço das palavras
+do livro, com mais espaço para as notas de procedimento densas. Livro com DRM ou senha é recusado; PDF escaneado para e pede OCR. O
+`scripts/extract_book.py` precisa de Python 3: EPUB, DOCX, HTML e texto saem só
+com a biblioteca padrão; PDF usa o PyMuPDF (`pip install pymupdf`), o `pypdf` ou
+o `pdftotext` do poppler, o que houver; MOBI e AZW3 passam pelo `ebook-convert`
+do calibre. O `scripts/check_wikilinks.py` não tem dependências e acusa link
+sem destino e link para caminho ignorado pelo git. Os leitores rodam em
+subagentes; num harness sem eles, a leitura é sequencial, um relatório por vez.
 
 Na auditoria completa, o `security-audit` grava os arquivos (`REPORT.md`,
 `findings.json`, o registro de cobertura) numa pasta fora do repositório
@@ -183,6 +199,7 @@ plugins/dalvi-kit/
   só a biblioteca padrão do Python. Das skills `docx`, `pptx` e `pdf` da
   Anthropic, sob licença Apache 2.0, vieram só ideias; nenhum código foi
   copiado.
+- `ingest-book` foi escrita para este kit, com scripts próprios. O método de leitores em paralelo com um brief comum veio do uso no vault do autor.
 - `security-audit` vem de
   [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill),
   sob licença MIT, sem alteração e com o texto da licença dentro da pasta da

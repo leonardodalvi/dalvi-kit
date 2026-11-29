@@ -1,0 +1,3 @@
+interface:
+  display_name: "Ingest Book"
+  short_description: "Turn a book file into linked concept notes in a knowledge base"
