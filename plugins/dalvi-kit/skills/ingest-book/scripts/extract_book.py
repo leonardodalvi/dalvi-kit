@@ -14,10 +14,19 @@ Usage:
   options: --pdf-engine auto|pymupdf|pypdf|pdftotext     --chunk-pages N (PDF without outline, default 20)
            --toc <file.json>  PDF only: [{"title": "1 Introduction", "page": 10}, ...] with 1-based PDF
                               pages, taken from the printed contents; replaces the PDF's own outline
+           --columns auto|1|2 PDF only: reading order of two-column pages (auto: detected page by page)
+           --page-offset N    PDF only: printed page = PDF page - N in the "[p. N]" markers (info
+                              reports the offset it finds in the running headers as page_offset)
 
 Each section file starts with "# <title>". Where the source has page numbers
 (PDF pages, EPUB page-break markers), the text carries markers like "[p. 45]",
 using the printed page label when the PDF defines one.
+
+Two-column PDFs (a scan with an OCR layer, or born digital): a plain
+top-to-bottom sort stitches the left and right columns together line by line.
+With PyMuPDF, `info` reports `columns: 2` and the pages are read column by
+column, band by band, with running headers dropped and line-end hyphens
+joined; with pdftotext, two-column pages use its reading-order mode.
 
 Run it with -I: the book is outside data. -I also hides the user's own
 site-packages (pip install --user), so for the optional PDF libraries only the
@@ -562,7 +571,238 @@ def quiet_mupdf(pymupdf):
             pass
 
 
-def read_pdf_pymupdf(path, pymupdf, chunk):
+# Page layout. An item is (x0, y0, x1, y1, text): a line, or a piece of one,
+# in page units (points with PyMuPDF; character columns and rows with
+# `pdftotext -layout`).
+
+def median(values):
+    values = sorted(values)
+    return values[len(values) // 2] if values else 0
+
+
+def overlaps(a, b, share=0.3):
+    """Side by side: the vertical ranges of a and b overlap by more than `share` of the shorter one."""
+    return min(a[3], b[3]) - max(a[1], b[1]) > share * min(a[3] - a[1], b[3] - b[1])
+
+
+def find_gutter(items, width):
+    """x of the blank gutter between two text columns, or None for one column.
+    Needs prose on both sides (lines filling most of their column), side by
+    side, and few lines across the gap: a two-column table or an index of
+    short entries is not taken for columns."""
+    items = [it for it in items if it[4].strip()]
+    if len(items) < 10:
+        return None
+    xmin, xmax = min(it[0] for it in items), max(it[2] for it in items)
+    span = xmax - xmin
+    if span < 0.3 * width:
+        return None
+    cover = [0] * 100
+    for x0, _, x1, _, _ in items:
+        for k in range(max(int((x0 - xmin) / span * 100), 0), min(int((x1 - xmin) / span * 100), 99) + 1):
+            cover[k] += 1
+    k = min(range(35, 66), key=lambda k: (cover[k], abs(k - 50)))
+    gutter, tol = xmin + (k + 0.5) * span / 100, 0.01 * width
+    left = [it for it in items if it[2] <= gutter + tol]
+    right = [it for it in items if it[2] > gutter + tol and it[0] >= gutter - tol]
+    if len(left) < 5 or len(right) < 5 or len(items) - len(left) - len(right) > 0.15 * len(items):
+        return None
+    if (median([it[2] - it[0] for it in left]) < 0.6 * (gutter - xmin)
+            or median([it[2] - it[0] for it in right]) < 0.6 * (xmax - gutter)):
+        return None
+    beside = sum(1 for r in right if any(overlaps(r, l) for l in left))
+    return gutter if beside >= max(3, 0.4 * min(len(left), len(right))) else None
+
+
+def rows(items):
+    """Text lines from items, top to bottom; items on the same row joined left to right."""
+    out, row = [], []
+    for it in sorted(items, key=lambda it: (it[1] + it[3]) / 2):
+        if row:
+            first = row[0]
+            if (it[1] + it[3] - first[1] - first[3]) / 2 > 0.5 * min(it[3] - it[1], first[3] - first[1]):
+                out.append(" ".join(t[4] for t in sorted(row)))
+                row = []
+        row.append(it)
+    if row:
+        out.append(" ".join(t[4] for t in sorted(row)))
+    return out
+
+
+def order_columns(items, gutter, tol):
+    """Reading order of a two-column page: the left column, then the right,
+    band by band. A line across the gutter with nothing beside it (a title, a
+    wide figure or table) closes one band and opens the next."""
+    side = ["L" if it[2] <= gutter + tol else "R" if it[0] >= gutter - tol else "S" for it in items]
+    cols = [it for it, s in zip(items, side) if s != "S"]
+    for n, it in enumerate(items):
+        if side[n] == "S" and any(overlaps(it, c) for c in cols):
+            side[n] = "L" if (it[0] + it[2]) / 2 < gutter else "R"
+    bands = []
+    for n in sorted(range(len(items)), key=lambda n: (items[n][1] + items[n][3]) / 2):
+        kind = "full" if side[n] == "S" else "cols"
+        if not bands or bands[-1][0] != kind:
+            bands.append((kind, [], []))
+        bands[-1][2 if side[n] == "R" else 1].append(items[n])
+    return [line for _, first, second in bands for line in rows(first) + rows(second)]
+
+
+def top_group(items, gap, limit):
+    """Indexes of the one or two rows at the top of the page that a blank gap
+    sets apart from the rest: a running header. Empty if there is none."""
+    group, bottom = [], None
+    for n in sorted(range(len(items)), key=lambda n: items[n][1]):
+        if group and items[n][1] - bottom >= gap:
+            break
+        group.append(n)
+        bottom = items[n][3] if bottom is None else max(bottom, items[n][3])
+    else:
+        return []
+    if (bottom > limit or len(items) - len(group) < 3 or len(rows([items[n] for n in group])) > 2
+            or any(len(items[n][4]) > 100 for n in group)):
+        return []
+    return group
+
+
+def split_furniture(items, height):
+    """(header, body, footer): running header and footer candidates in the top
+    and bottom 12% of the page, apart from the body; the rest is body."""
+    if len(items) < 6:
+        return [], items, []
+    gap = 0.6 * median([it[3] - it[1] for it in items])
+    head = set(top_group(items, gap, 0.12 * height))
+    mirrored = [(x0, height - y1, x1, height - y0, t) for x0, y0, x1, y1, t in items]
+    foot = set(top_group(mirrored, gap, 0.12 * height)) - head
+    return ([items[n] for n in sorted(head)],
+            [it for n, it in enumerate(items) if n not in head and n not in foot],
+            [items[n] for n in sorted(foot)])
+
+
+OCR_DIGITS = str.maketrans("lI|Oo", "11100")
+OCR_CONFUSED = {("1", "2"), ("1", "7")}  # (read, printed): OCR often reads a 2 or a 7 as 1
+
+
+def folios(text):
+    """Page numbers at the start or end of a header or footer line, with OCR look-alikes (l, O) as digits."""
+    tokens = text.split()
+    found = []
+    for tok in {tokens[0], tokens[-1]} if tokens else ():
+        tok = tok.strip(".,;:-–—()[]")
+        if re.fullmatch(r"[0-9lI|Oo]{1,4}", tok) and re.search(r"\d", tok):
+            found.append(tok.translate(OCR_DIGITS))
+    return found
+
+
+def folio_agrees(folio, expected):
+    want = str(expected)
+    return expected > 0 and len(folio) == len(want) and all(
+        a == b or (a, b) in OCR_CONFUSED for a, b in zip(folio, want))
+
+
+def furniture_key(text):
+    """A header line without its numbers, to spot the same running header on many pages."""
+    return " ".join(re.findall(r"[^\W\d_]{2,}", text.lower()))
+
+
+def dehyphenate(text):
+    """Join a word broken at a line end ("produ-" + "ção") when the rest starts
+    in lowercase; a compound broken at its hyphen and repeated on the next line
+    ("produtor-" + "-consumidor") keeps one hyphen."""
+    text = re.sub(r"([^\W\d_])-\n-(?=[^\W\d_])", r"\1-", text)
+    return re.sub(r"([^\W\d_])-\n([^\W\d_]+)",
+                  lambda m: m.group(1) + m.group(2) if m.group(2)[0].islower() else m.group(0), text)
+
+
+def detect_offset(page_folios):
+    """page_folios: {page index: [folios]}. The most common PDF page minus
+    printed page, how many pages agree with it, and how many have a folio."""
+    counts = {}
+    for i, found in page_folios.items():
+        for d in {i + 1 - int(f) for f in found}:
+            counts[d] = counts.get(d, 0) + 1
+    if not counts:
+        return None, 0, 0
+    best = max(counts, key=lambda d: (counts[d], -abs(d)))
+    agree = sum(1 for i, found in page_folios.items() if any(folio_agrees(f, i + 1 - best) for f in found))
+    if len(page_folios) < 3 or agree < 0.6 * len(page_folios):
+        return None, agree, len(page_folios)
+    return best, agree, len(page_folios)
+
+
+def mupdf_items(page_dict):
+    """The lines of a PyMuPDF "dict" as items. A line is cut where its spans
+    jump across a wide gap, in case the OCR layer runs one row over both columns."""
+    items = []
+
+    def close(piece):
+        text = re.sub(r"\s+", " ", piece[4]).strip()
+        if text:
+            items.append((piece[0], piece[1], piece[2], piece[3], text))
+
+    for block in page_dict.get("blocks", []):
+        if block.get("type", 0) != 0:
+            continue
+        for line in block.get("lines", []):
+            piece = None
+            for span in line.get("spans", []):
+                text = span.get("text", "")
+                if not text.strip():
+                    if piece:
+                        piece[4] += " "
+                    continue
+                x0, y0, x1, y1 = span["bbox"]
+                size = max(span.get("size", 0), 1)
+                if piece and x0 - piece[2] > 2 * size:
+                    close(piece)
+                    piece = None
+                if piece is None:
+                    piece = [x0, y0, x1, y1, text]
+                    continue
+                if x0 - piece[2] > 0.15 * size and not piece[4].endswith(" ") and not text.startswith(" "):
+                    piece[4] += " "
+                piece = [min(piece[0], x0), min(piece[1], y0), max(piece[2], x1), max(piece[3], y1), piece[4] + text]
+            if piece:
+                close(piece)
+    return items
+
+
+def compose_pages(pages, columns):
+    """Text of each page, and the layout report. A page is rebuilt from its
+    items when it has two columns (or the book does, or --columns 2): column
+    order, running headers dropped, line-end hyphens joined. Any other page
+    keeps PyMuPDF's top-to-bottom text."""
+    two = [n for n, p in enumerate(pages) if p["gutter"] is not None]
+    book_two = len(two) >= max(1, 0.3 * sum(1 for p in pages if len(p["body"]) >= 10))
+    book_gutter = median([p["gutter"] / p["width"] for p in pages if p["gutter"] is not None]) or 0.5
+    edges = [(n, it) for n, p in enumerate(pages) for it in p["head"] + p["foot"]]
+    seen, page_folios = {}, {}
+    for n, it in edges:
+        seen.setdefault(furniture_key(it[4]), set()).add(n)
+        page_folios.setdefault(n, []).extend(folios(it[4]))
+    repeated = {k for k, s in seen.items() if k and len(s) >= 3}
+    offset, agree, total = detect_offset({n: f for n, f in page_folios.items() if f})
+
+    def keep(n, it):
+        key = furniture_key(it[4])
+        return bool(key) and key not in repeated and not (
+            offset is not None and any(folio_agrees(f, n + 1 - offset) for f in folios(it[4])))
+
+    texts = []
+    for n, p in enumerate(pages):
+        rebuild = columns == "2" or (columns == "auto" and (p["gutter"] is not None or book_two))
+        if not rebuild or not (p["head"] or p["body"] or p["foot"]):
+            texts.append(p["plain"])
+            continue
+        gutter = p["gutter"] if p["gutter"] is not None else book_gutter * p["width"]
+        lines = (rows([it for it in p["head"] if keep(n, it)])
+                 + order_columns(p["body"], gutter, 0.01 * p["width"])
+                 + rows([it for it in p["foot"] if keep(n, it)]))
+        texts.append(clean_text(dehyphenate("\n".join(lines))))
+    return texts, {"columns": 2 if book_two else 1, "two_column_pages": len(two), "page_offset": offset,
+                   "page_offset_support": f"{agree}/{total}" if offset is not None else None}
+
+
+def read_pdf_pymupdf(path, pymupdf, columns):
     quiet_mupdf(pymupdf)
     try:
         doc = pymupdf.open(path)
@@ -570,23 +810,30 @@ def read_pdf_pymupdf(path, pymupdf, chunk):
         raise BookError(f"PyMuPDF cannot open the PDF: {e}")
     if doc.needs_pass:
         raise BookError("PDF is password-protected", 3)
-    texts, labels, image_pages = [], [], set()
+    flags = getattr(pymupdf, "TEXTFLAGS_TEXT", None)
+    pages, labels, image_pages, has_labels = [], [], set(), False
     for i, page in enumerate(doc):
-        texts.append(clean_text(page.get_text(sort=True)))
+        tp = page.get_textpage(flags=flags) if flags is not None else page.get_textpage()
+        plain = clean_text(page.get_text(sort=True, textpage=tp))
+        head, body, foot = split_furniture(mupdf_items(page.get_text("dict", textpage=tp)), page.rect.height)
+        pages.append({"plain": plain, "head": head, "body": body, "foot": foot, "width": page.rect.width,
+                      "gutter": find_gutter(body, page.rect.width)})
         try:
             label = page.get_label()
         except Exception:
             label = ""
+        has_labels = has_labels or bool(label)
         labels.append(label or str(i + 1))
-        if len(texts[-1]) < 30 and page.get_images(full=True):
+        if len(plain) < 30 and page.get_images(full=True):
             image_pages.add(i)
+    texts, layout = compose_pages(pages, columns)
+    layout["has_labels"] = has_labels
     info = doc.metadata or {}
     toc = [(lvl, title, page - 1) for lvl, title, page in doc.get_toc(simple=True)]
-    sections = outline_sections(toc, len(texts), texts, labels) or chunk_pages(len(texts), texts, labels, chunk)
-    return info, texts, sections, image_pages, "pymupdf", labels
+    return info, texts, labels, toc, image_pages, "pymupdf", layout
 
 
-def read_pdf_pypdf(path, pypdf, chunk):
+def read_pdf_pypdf(path, pypdf):
     try:
         reader = pypdf.PdfReader(path)
     except Exception as e:
@@ -601,8 +848,9 @@ def read_pdf_pypdf(path, pypdf, chunk):
     texts = [clean_text(p.extract_text() or "") for p in reader.pages]
     try:
         labels = list(reader.page_labels) or [str(i + 1) for i in range(len(texts))]
+        has_labels = "/PageLabels" in reader.trailer["/Root"]
     except Exception:
-        labels = [str(i + 1) for i in range(len(texts))]
+        labels, has_labels = [str(i + 1) for i in range(len(texts))], False
     toc = []
 
     def walk(items, level):
@@ -620,25 +868,53 @@ def read_pdf_pypdf(path, pypdf, chunk):
         pass
     raw = reader.metadata or {}
     info = {"title": raw.get("/Title"), "author": raw.get("/Author")}
-    sections = outline_sections(toc, len(texts), texts, labels) or chunk_pages(len(texts), texts, labels, chunk)
-    return info, texts, sections, None, "pypdf", labels
+    # pypdf gives no line positions here: columns are not checked.
+    layout = {"columns": None, "two_column_pages": None, "page_offset": None, "page_offset_support": None,
+              "has_labels": has_labels}
+    return info, texts, labels, toc, None, "pypdf", layout
 
 
-def read_pdf_pdftotext(path, chunk):
+def layout_items(page_text):
+    """Pieces of a `pdftotext -layout` page, split at runs of 3+ spaces, as items in characters and rows."""
+    return [(m.start(), r, m.end(), r + 1, m.group(0))
+            for r, line in enumerate(page_text.split("\n"))
+            for m in re.finditer(r"\S+(?: {1,2}\S+)*", line)]
+
+
+def read_pdf_pdftotext(path, columns):
     exe = shutil.which("pdftotext")
     if not exe:
         raise BookError("no PDF extractor: install PyMuPDF (pip install pymupdf), pypdf, or poppler's pdftotext")
-    res = subprocess.run([exe, "-layout", "-enc", "UTF-8", path, "-"], capture_output=True)
-    if res.returncode != 0:
-        err = res.stderr.decode("utf-8", "replace")
-        code = 3 if re.search(r"(?i)password|encrypt", err) else 2
-        raise BookError(f"pdftotext failed: {err.strip()}", code)
-    pages = res.stdout.decode("utf-8", "replace").split("\f")
-    if pages and not pages[-1].strip():
-        pages.pop()
+
+    def run(*mode):
+        res = subprocess.run([exe, *mode, "-enc", "UTF-8", path, "-"], capture_output=True)
+        if res.returncode != 0:
+            err = res.stderr.decode("utf-8", "replace")
+            code = 3 if re.search(r"(?i)password|encrypt", err) else 2
+            raise BookError(f"pdftotext failed: {err.strip()}", code)
+        pages = res.stdout.decode("utf-8", "replace").split("\f")
+        if pages and not pages[-1].strip():
+            pages.pop()
+        return pages
+
+    pages = run("-layout")
+    items = [layout_items(p) for p in pages]
+    two = [n for n, p in enumerate(pages)
+           if find_gutter(items[n], max((len(line) for line in p.split("\n")), default=0)) is not None]
+    # -layout keeps the columns side by side on each line; on those pages use
+    # pdftotext's own reading order instead.
+    pick = range(len(pages)) if columns == "2" else [] if columns == "1" else two
+    if pick:
+        flowing = run()
+        if len(flowing) == len(pages):
+            for n in pick:
+                pages[n] = flowing[n]
     texts = [clean_text(p) for p in pages]
     labels = [str(i + 1) for i in range(len(texts))]
-    return {}, texts, chunk_pages(len(texts), texts, labels, chunk), None, "pdftotext", labels
+    layout = {"columns": 2 if len(two) >= max(1, 0.3 * sum(1 for it in items if len(it) >= 10)) else 1,
+              "two_column_pages": len(two), "page_offset": None, "page_offset_support": None,
+              "has_labels": False}
+    return {}, texts, labels, [], None, "pdftotext", layout
 
 
 def load_toc(path):
@@ -651,21 +927,21 @@ def load_toc(path):
         raise BookError(f"--toc must be a JSON list of {{\"title\", \"page\"}} objects: {e}")
 
 
-def read_pdf(path, engine="auto", chunk=20, toc=None):
+def read_pdf(path, engine="auto", chunk=20, toc=None, columns="auto", page_offset=None):
     order = [engine] if engine != "auto" else ["pymupdf", "pypdf", "pdftotext"]
     result, errors = None, []
     for name in order:
         if name == "pymupdf":
             lib = import_optional("pymupdf") or import_optional("fitz")
             if lib:
-                result = read_pdf_pymupdf(path, lib, chunk)
+                result = read_pdf_pymupdf(path, lib, columns)
         elif name == "pypdf":
             lib = import_optional("pypdf")
             if lib:
-                result = read_pdf_pypdf(path, lib, chunk)
+                result = read_pdf_pypdf(path, lib)
         elif name == "pdftotext":
             try:
-                result = read_pdf_pdftotext(path, chunk)
+                result = read_pdf_pdftotext(path, columns)
             except BookError as e:
                 if e.code == 3:
                     raise
@@ -676,8 +952,12 @@ def read_pdf(path, engine="auto", chunk=20, toc=None):
             errors.append(f"{name}: not installed")
     if not result:
         raise BookError("no PDF extractor available (" + "; ".join(errors) + ")")
-    info, texts, sections, image_pages, extractor, labels = result
-    if toc:
+    info, texts, labels, outline, image_pages, extractor, layout = result
+    if page_offset is not None:
+        labels = [str(i + 1 - page_offset) if i + 1 > page_offset else f"pdf {i + 1}" for i in range(len(texts))]
+    if not toc:
+        sections = outline_sections(outline, len(texts), texts, labels) or chunk_pages(len(texts), texts, labels, chunk)
+    else:
         # The agent's TOC is trusted as given: no junk filter, any number of entries.
         entries = sorted((e for e in toc if 0 <= e[2] < len(texts)), key=lambda e: e[2])
         if not entries:
@@ -704,6 +984,12 @@ def read_pdf(path, engine="auto", chunk=20, toc=None):
         "text_layer": layer,
         "empty_pages": empty,
         "garbled": looks_garbled("\n".join(texts[: min(len(texts), 40)])),
+        "columns": layout["columns"],
+        "two_column_pages": layout["two_column_pages"],
+        # Printed folios found in the running headers; only worth a look without page labels.
+        "page_offset": None if layout["has_labels"] else layout["page_offset"],
+        "page_offset_support": None if layout["has_labels"] else layout["page_offset_support"],
+        "page_markers": "printed" if layout["has_labels"] or page_offset is not None else "pdf",
     }
     m = re.search(r"(?:©|\(c\)|copyright)\s*(\d{4})", head, re.I)
     meta["year"] = m.group(1) if m else None
@@ -807,7 +1093,7 @@ READERS = {
 
 # ------------------------------------------------------------------ driver
 
-def analyse(path, pdf_engine="auto", chunk=20, toc=None):
+def analyse(path, pdf_engine="auto", chunk=20, toc=None, columns="auto", page_offset=None):
     if not os.path.isfile(path):
         raise BookError(f"file not found: {path}")
     ext = os.path.splitext(path)[1].lower()
@@ -817,7 +1103,7 @@ def analyse(path, pdf_engine="auto", chunk=20, toc=None):
     if kind == "epub":
         meta, sections, extractor = read_epub(path)
     elif kind == "pdf":
-        meta, sections, extractor = read_pdf(path, pdf_engine, chunk, toc)
+        meta, sections, extractor = read_pdf(path, pdf_engine, chunk, toc, columns, page_offset)
     elif kind == "docx":
         meta, sections, extractor = read_docx(path)
     elif kind == "html":
@@ -851,7 +1137,8 @@ def analyse(path, pdf_engine="auto", chunk=20, toc=None):
         "format": ext.lstrip("."),
         "extractor": extractor,
         **{k: meta.get(k) for k in ("title", "authors", "isbn", "language", "year", "publisher",
-                                    "page_count", "text_layer", "empty_pages", "garbled")},
+                                    "page_count", "text_layer", "empty_pages", "garbled", "columns",
+                                    "two_column_pages", "page_offset", "page_offset_support", "page_markers")},
         "total_chars": total,
         "approx_tokens": total // 4,
         "sections": listed,
@@ -897,12 +1184,16 @@ def main():
     ap.add_argument("--pages", help="render: comma-separated 1-based PDF pages")
     ap.add_argument("--dpi", type=int, default=130)
     ap.add_argument("--toc", help="PDF only: JSON list of {title, page} (1-based PDF pages) from the printed contents")
+    ap.add_argument("--columns", default="auto", choices=["auto", "1", "2"],
+                    help="PDF only: read two-column pages column by column (auto: where detected)")
+    ap.add_argument("--page-offset", type=int,
+                    help="PDF only: printed page = PDF page - N in the [p. N] markers (info reports page_offset)")
     args = ap.parse_args()
     if args.command == "render":
         sys.exit(render_pages(args.book, args.pages, args.out, args.dpi))
     try:
         manifest, sections = analyse(args.book, args.pdf_engine, args.chunk_pages,
-                                     load_toc(args.toc) if args.toc else None)
+                                     load_toc(args.toc) if args.toc else None, args.columns, args.page_offset)
     except BookError as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(e.code)
@@ -940,6 +1231,14 @@ def main():
         "text layer partial: some pages have no text (figures or scanned pages)" if manifest["text_layer"] == "partial" else None,
         "text looks garbled (fonts without ToUnicode): try another --pdf-engine, or OCR" if manifest["garbled"] else None,
         "no ISBN found: look on the copyright page" if not manifest["isbn"] else None,
+        (f"two columns on {manifest['two_column_pages']} pages: " + (
+            "--columns 1 keeps them stitched line by line" if args.columns == "1" else
+            "read column by column" + (", running headers dropped" if manifest["extractor"].startswith("pymupdf")
+                                       else "") + "; check two body sections"))
+        if manifest.get("columns") == 2 else None,
+        (f"printed page = PDF page - {manifest['page_offset']} ({manifest['page_offset_support']} pages with a "
+         f"folio agree): add --page-offset {manifest['page_offset']} for printed pages in the [p. N] markers")
+        if manifest.get("page_offset") is not None and args.page_offset is None else None,
     ):
         if warning:
             print(f"warning: {warning}", file=sys.stderr)

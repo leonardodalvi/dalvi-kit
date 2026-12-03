@@ -124,7 +124,11 @@ do livro, com mais espaço para as notas de procedimento densas. Livro com DRM o
 `scripts/extract_book.py` precisa de Python 3: EPUB, DOCX, HTML e texto saem só
 com a biblioteca padrão; PDF usa o PyMuPDF (`pip install pymupdf`), o `pypdf` ou
 o `pdftotext` do poppler, o que houver; MOBI e AZW3 passam pelo `ebook-convert`
-do calibre. O `scripts/check_wikilinks.py` não tem dependências e acusa link
+do calibre. PDF em duas colunas, de origem digital ou escaneado com OCR, sai
+lido coluna a coluna e sem os cabeçalhos correntes (PyMuPDF ou `pdftotext`); o
+`info` acusa `columns: 2` e, pelo fólio dos cabeçalhos, a diferença entre a
+página do PDF e a impressa, que o `--page-offset` leva aos marcadores
+`[p. N]`. O `scripts/check_wikilinks.py` não tem dependências e acusa link
 sem destino e link para caminho ignorado pelo git. Os leitores rodam em
 subagentes; num harness sem eles, a leitura é sequencial, um relatório por vez.
 

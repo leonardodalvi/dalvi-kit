@@ -59,6 +59,10 @@ then normalized title plus author. **Any edition counts as the same book.**
   the user asks, knowing that.
 - **`garbled: true`** (fonts without a Unicode map): retry with
   `--pdf-engine pypdf`, then `pdftotext`; if all garble, OCR fixes it too.
+- **`columns: 2`** (a two-column layout, born digital or a scan with an OCR
+  layer): the script reads those pages column by column, drops the running
+  headers and joins line-end hyphens; `--columns 1` turns that off. With
+  `pypdf`, `columns` is `null` (no line positions): prefer PyMuPDF.
 - **No ISBN or title:** take them from the copyright page in the extracted
   text; ask the user only if they are still unknown. The script drops a
   metadata title that is a file name (`Book.indd`, "Microsoft Word - …").
@@ -85,16 +89,23 @@ section).
   Read the printed contents page in the first section, write the chapters to
   a JSON file (`[{"title": "1 Introduction", "page": 10}, …]`, 1-based PDF
   pages) and extract again with `--toc <file>`: one section per chapter.
-- **PDF page vs printed page.** Without page labels, `[p. N]` is the PDF page,
-  and the printed folio can differ (front matter). Find the offset (where
-  chapter 1 starts in the PDF vs its printed number). Readers cite PDF pages;
-  you convert to printed pages when writing the notes, and the hub records
-  the offset.
+- **PDF page vs printed page.** `page_markers: printed` means `[p. N]` is
+  already the printed page (the PDF's page labels). With `pdf`, the printed
+  folio can differ (front matter). `info` gives `page_offset` when the
+  running headers show it, with `page_offset_support` (pages that agree);
+  otherwise find it yourself (where chapter 1 starts in the PDF vs its
+  printed number). Check it on one page with `render`, then extract with
+  `--page-offset N`: the markers carry printed pages, readers cite them as
+  they are, and the hub records the offset. `--toc` pages stay PDF pages. If
+  the offset changes along the book, extract without it: readers cite PDF
+  pages and you convert when writing the notes.
 
-Before reading for content, open two body sections and check: reading order,
-running headers repeated on every page, hyphenation debris, empty sections,
-and total characters against the page count (prose runs about 2,000 a page).
-Fix it with another `--pdf-engine`, or tell the readers what to ignore.
+Before reading for content, open two body sections and read ten lines: a
+sentence that jumps to another subject mid-line is two columns stitched
+together. Check too: running headers repeated on every page, hyphenation
+debris, empty sections, and total characters against the page count (prose
+runs about 2,000 a page). Fix it with `--columns` or another `--pdf-engine`,
+or tell the readers what to ignore.
 
 ## 4. Read in parallel
 
