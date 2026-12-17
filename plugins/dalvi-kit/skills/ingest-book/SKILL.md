@@ -90,7 +90,8 @@ section).
   a JSON file (`[{"title": "1 Introduction", "page": 10}, …]`, 1-based PDF
   pages) and extract again with `--toc <file>`: one section per chapter.
 - **PDF page vs printed page.** `page_markers: printed` means `[p. N]` is
-  already the printed page (the PDF's page labels). With `pdf`, the printed
+  already the printed page (the PDF's page labels). With `pdf`, the PDF has no
+  labels, or has labels PyMuPDF cannot decode (ignored), and the printed
   folio can differ (front matter). `info` gives `page_offset` when the
   running headers show it, with `page_offset_support` (pages that agree);
   otherwise find it yourself (where chapter 1 starts in the PDF vs its

@@ -20,7 +20,7 @@ Usage:
 
 Each section file starts with "# <title>". Where the source has page numbers
 (PDF pages, EPUB page-break markers), the text carries markers like "[p. 45]",
-using the printed page label when the PDF defines one.
+using the printed page label when the PDF defines one that reads as text.
 
 Two-column PDFs (a scan with an OCR layer, or born digital): a plain
 top-to-bottom sort stitches the left and right columns together line by line.
@@ -802,6 +802,20 @@ def compose_pages(pages, columns):
                    "page_offset_support": f"{agree}/{total}" if offset is not None else None}
 
 
+HEX_STRING = re.compile(r"<[0-9A-Fa-f]{2,}>")
+
+
+def page_labels(raw):
+    """The label of each page for the "[p. N]" markers, and whether they come
+    from the PDF. PyMuPDF returns a prefix that is not plain ASCII as the PDF's
+    hex string ("<FEFF00430031007E>10" for "C1~10"). One such label discards
+    them all: the prefix may be an InDesign section name that is not printed, or
+    part of the printed number ("1-10"), and only the running headers can tell."""
+    if not any(raw) or any(HEX_STRING.search(label) for label in raw):
+        return [str(i + 1) for i in range(len(raw))], False
+    return [label or str(i + 1) for i, label in enumerate(raw)], True
+
+
 def read_pdf_pymupdf(path, pymupdf, columns):
     quiet_mupdf(pymupdf)
     try:
@@ -811,7 +825,7 @@ def read_pdf_pymupdf(path, pymupdf, columns):
     if doc.needs_pass:
         raise BookError("PDF is password-protected", 3)
     flags = getattr(pymupdf, "TEXTFLAGS_TEXT", None)
-    pages, labels, image_pages, has_labels = [], [], set(), False
+    pages, raw_labels, image_pages = [], [], set()
     for i, page in enumerate(doc):
         tp = page.get_textpage(flags=flags) if flags is not None else page.get_textpage()
         plain = clean_text(page.get_text(sort=True, textpage=tp))
@@ -819,15 +833,13 @@ def read_pdf_pymupdf(path, pymupdf, columns):
         pages.append({"plain": plain, "head": head, "body": body, "foot": foot, "width": page.rect.width,
                       "gutter": find_gutter(body, page.rect.width)})
         try:
-            label = page.get_label()
+            raw_labels.append(page.get_label() or "")
         except Exception:
-            label = ""
-        has_labels = has_labels or bool(label)
-        labels.append(label or str(i + 1))
+            raw_labels.append("")
         if len(plain) < 30 and page.get_images(full=True):
             image_pages.add(i)
     texts, layout = compose_pages(pages, columns)
-    layout["has_labels"] = has_labels
+    labels, layout["has_labels"] = page_labels(raw_labels)
     info = doc.metadata or {}
     toc = [(lvl, title, page - 1) for lvl, title, page in doc.get_toc(simple=True)]
     return info, texts, labels, toc, image_pages, "pymupdf", layout
