@@ -245,12 +245,14 @@ they ship no NOTICE file.
 `plugins/dalvi-kit/skills/security-audit/` is an unmodified copy of
 `skills/security-audit` from
 [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill)
-(commit `c1c8a8c`).
+(commit `0f8d276`).
 
 The only files added to that folder are `agents/openai.yaml` (Codex metadata),
 written for this kit, and `LICENSE`, the upstream license file, unmodified, so
 that the notice travels with every copy of the skill. The upstream repository
-has no NOTICE file.
+has no NOTICE file. Two of the skill's own tests (the sparse checkout cases in
+`advise.test.cjs` and `unit-review/plan-units.test.cjs`) need a fixture that is
+outside the skill folder, so they only pass in the upstream repository.
 
 It is distributed under the original license:
 

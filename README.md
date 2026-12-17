@@ -62,7 +62,7 @@ os arquivos e não se atualiza sozinha: rode `npx skills@latest update`.
 | `meeting-minutes` | O agente aciona sozinho quando há transcrição ou gravação de reunião para virar ata (`.vtt`, export do Teams, texto de gravador) | Transforma a transcrição em diálogo legível e escreve a ata com as decisões (e quem decidiu) e as ações (responsável, prazo, critério de aceite). Grava a ata no lugar que a regra de privacidade do projeto define e encaminha cada decisão e cada ação ao destino do projeto, pedindo confirmação antes de criar item ou mandar mensagem num sistema externo |
 | `scrub-before-send` | O agente aciona sozinho quando um `.docx`, `.pptx`, `.xlsx` ou `.pdf` vai sair (para cliente, publicação, e-mail), sobretudo quando foi feito a partir do arquivo de outro cliente | Inspeciona o arquivo sem alterá-lo e relata o que ele carrega fora da tela: metadados e autor, modelo vinculado, comentários, revisões, slides ocultos, anotações, texto alternativo, cabeçalhos, campos com caminho local e os termos proibidos, inclusive quando estão partidos em trechos. Depois do seu aval, limpa uma cópia, varre de novo, confere a integridade e entrega o caminho |
 | `ingest-book` | O agente aciona sozinho quando você entrega um livro (PDF, EPUB, DOCX, HTML, Markdown; MOBI/AZW3 sem DRM) e pede para registrá-lo nas notas ou na base de conhecimento | Confere se o livro já está registrado (ISBN ou título e autor, qualquer edição) e para se estiver. Extrai o texto por capítulo, fora do projeto. Leitores em paralelo, guiados por um brief comum, tiram conceitos, frameworks, procedimentos e heurísticas com capítulo e página. Monta um plano (criar, enriquecer, linkar, propor, descartar) e só escreve depois do seu aval: uma nota-hub do livro e notas atômicas de conceito, com os links conferidos por script |
-| `security-audit` | O agente aciona sozinho em pergunta de segurança sobre o código, revisão focada, busca de vulnerabilidades, auditoria de segurança ou pen test do código. No Claude Code, a revisão só do diff da branch continua com o `/security-review` embutido | Em pergunta ou revisão focada, orienta sem gravar arquivo. Na auditoria completa, roda seis fases com subagentes isolados: reconhecimento, caça guiada por um registro de cobertura, validação de cada candidato por outro agente, `findings.json` conferido pelos validadores, nova verificação e relatório. Só confirma uma falha com o rastro no código e um resultado observado |
+| `security-audit` | O agente aciona sozinho em auditoria de segurança, busca de vulnerabilidades ou pen test do código; numa pergunta curta sobre um arquivo, pode responder sem ela. No Claude Code, a revisão do diff da branch continua com o `/security-review` embutido; para usar a da Cloudflare, peça a skill pelo nome | Em pergunta ou revisão focada, orienta sem gravar arquivo. Na auditoria completa, um script divide o código em unidades, um subagente só de leitura revisa cada uma, outro confere os achados e um relatório único junta tudo. A auditoria em seis fases, com reprodução em sandbox, fica para quando você pede. Também revisa um diff ou PR, confere as dependências e rascunha o modelo de ameaças (`THREAT-MODEL.md`) |
 
 O `playwright-cli` precisa do programa instalado: `npm install -g @playwright/cli@latest`,
 ou um Playwright local no projeto (`npx playwright cli`). No Claude Code, a skill
@@ -132,14 +132,21 @@ página do PDF e a impressa, que o `--page-offset` leva aos marcadores
 sem destino e link para caminho ignorado pelo git. Os leitores rodam em
 subagentes; num harness sem eles, a leitura é sequencial, um relatório por vez.
 
-Na auditoria completa, o `security-audit` grava os arquivos (`REPORT.md`,
-`findings.json`, o registro de cobertura) numa pasta fora do repositório
-auditado, por padrão `~/security-audit-skill/<repo>/run-<N>`. Para gravar em
-outro lugar, diga a pasta no pedido. Os validadores precisam de Node.js, e a
-auditoria completa, de um harness com subagentes. A skill só executa código do
-repositório auditado dentro de uma sandbox do sistema operacional, sem rede.
-Sem ela, fica na leitura do código e deixa como `needs_validation` o que
-dependeria de execução. Ela não testa nada publicado nem instala dependências.
+Na auditoria completa, o `security-audit` grava os arquivos (relatório,
+achados em JSON e a linha de base para a próxima auditoria) numa pasta fora do
+repositório auditado, por padrão `~/security-audit-skill/<repo>/run-<N>`. Para
+gravar em outro lugar, diga a pasta no pedido. Os scripts precisam de Node.js
+18 ou mais novo e de git, e a auditoria completa, de um harness com subagentes.
+Antes de começar, a skill mostra quantos agentes vai usar e pede o seu aval: o
+custo cresce com o código (a Cloudflare mediu de US$ 17 a US$ 51 por
+auditoria). A auditoria por unidades e a revisão de diff só leem o código. A de
+seis fases executa código do repositório apenas numa sandbox do sistema
+operacional, sem rede. A checagem de dependências manda nomes e versões de
+pacotes públicos para a base OSV, e só com o seu aval. Para código em que você
+não confia, a Cloudflare recomenda rodar o agente num contêiner descartável; o
+kit de contêiner dela fica no repositório original. Trate o relatório como
+confidencial: a skill manda não copiar o valor de segredos, mas num teste deste
+kit o relatório trouxe os que estavam escritos no código.
 A auditoria completa custa bem mais que uma revisão comum: no teste do kit, no
 perfil quick e num repositório de 11 arquivos, foram 15 subagentes, 26 minutos
 e cerca de US$ 10. No Windows, as CLIs dos validadores não rodam, porque o Node
